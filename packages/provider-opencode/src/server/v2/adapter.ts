@@ -1453,7 +1453,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       entry.text = update(entry.text);
       if (completed) turn.texts.delete(nativeId);
       else turn.texts.set(nativeId, entry);
-      if (entry.text.length === 0) return;
+      if (entry.text.trim().length === 0) return;
       if (completed && kind === "text") {
         turn.answer = entry.text;
         turn.closingText = entry;

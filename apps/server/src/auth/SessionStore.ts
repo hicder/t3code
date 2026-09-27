@@ -1,5 +1,5 @@
 import {
-  AuthAdministrativeClientScopes,
+  AuthReusableDevScopes,
   AuthStandardClientScopes,
   AuthEnvironmentScopes,
   AuthWebSocketTicketUse,
@@ -589,7 +589,7 @@ const make = Effect.gen(function* () {
       .createIfAbsent({
         sessionId: devAuth.sessionId,
         subject: "reusable-dev-token",
-        scopes: AuthAdministrativeClientScopes,
+        scopes: AuthReusableDevScopes,
         method: "browser-session-cookie",
         client: {
           label: "Reusable dev token",
@@ -866,7 +866,7 @@ const make = Effect.gen(function* () {
           client: toClientMetadata(row.value.client),
           expiresAt: row.value.expiresAt,
           subject: row.value.subject,
-          scopes: row.value.scopes,
+          scopes: AuthReusableDevScopes,
         } satisfies VerifiedSession;
       }
       const [encodedPayload, signature, extra] = token.split(".");

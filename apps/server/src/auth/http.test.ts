@@ -100,7 +100,7 @@ it.effect("sets the selected browser session cookies through the HTTP route", ()
             requestContext,
           );
           expect(devResponse.status).toBe(200);
-          const retiredScopeResponse = await environmentA.handler(
+          const reviewWriteResponse = await environmentA.handler(
             new Request("http://127.0.0.1/oauth/token", {
               method: "POST",
               body: new URLSearchParams({
@@ -113,8 +113,8 @@ it.effect("sets the selected browser session cookies through the HTTP route", ()
             }),
             requestContext,
           );
-          expect(retiredScopeResponse.status).toBe(400);
-          expect(await retiredScopeResponse.json()).toMatchObject({ reason: "invalid_scope" });
+          expect(reviewWriteResponse.status).toBe(200);
+          expect(await reviewWriteResponse.json()).toMatchObject({ scope: "review:write" });
 
           const devCookies = devResponse.headers.getSetCookie();
           const devCookie = devCookies.find((cookie) => cookie.startsWith("t3_dev_session_"));
@@ -190,7 +190,7 @@ it.effect("sets the selected browser session cookies through the HTTP route", ()
 );
 
 // The web handler runs on its own runtime, so proofs need wall-clock time.
-it.live("checks token-endpoint DPoP proofs without writing replay state", () =>
+it.live("records only the accepted renewable DPoP proof at the token endpoint", () =>
   Effect.gen(function* () {
     const random = yield* SecureRandom.SecureRandom;
     const baseSecretStore = yield* ServerSecretStore.ServerSecretStore;
@@ -243,7 +243,8 @@ it.live("checks token-endpoint DPoP proofs without writing replay state", () =>
           );
           expect(badProof.status).toBe(401);
           expect(badProof.headers.get("www-authenticate")).toBe("DPoP");
-          expect(written).toEqual([]);
+          expect(written).toHaveLength(1);
+          expect(written[0]).toMatch(/^dpop-proof-/);
         }),
       (environment) => Effect.promise(() => environment.dispose()),
     );

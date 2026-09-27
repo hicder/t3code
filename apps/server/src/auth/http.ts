@@ -3,9 +3,8 @@ import {
   AuthAccessTokenType,
   AuthAccessWriteScope,
   AuthStandardClientScopes,
-  AuthGrantScope,
+  AuthEnvironmentScope,
   mcpClientScopes,
-  type AuthEnvironmentScope,
 } from "@t3tools/contracts/auth";
 import type { DpopFailureReason } from "@t3tools/contracts/baseSchemas";
 import {
@@ -400,7 +399,8 @@ export const layer = HttpApiBuilder.group(
             const requestedScopes =
               args.payload.scope === undefined
                 ? undefined
-                : (parseOAuthScope(args.payload.scope)?.filter(Schema.is(AuthGrantScope)) ?? null);
+                : (parseOAuthScope(args.payload.scope)?.filter(Schema.is(AuthEnvironmentScope)) ??
+                  null);
             if (requestedScopes === null || requestedScopes?.length === 0) {
               return yield* failEnvironmentInvalidRequest("invalid_scope");
             }
