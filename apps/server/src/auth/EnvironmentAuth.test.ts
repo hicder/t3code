@@ -1,6 +1,11 @@
 import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { AuthAdministrativeClientScopes, connectDeviceVerificationCode } from "@t3tools/contracts";
+import {
+  authScopeResponse,
+  AuthAdministrativeClientScopes,
+  AuthReusableDevScopes,
+  connectDeviceVerificationCode,
+} from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -78,6 +83,115 @@ const requestMetadata = {
 it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
   "EnvironmentAuth.layer",
   (it) => {
+    it.effect("uses the reusable dev cookie without overriding a normal scoped cookie", () =>
+      Effect.gen(function* () {
+        const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        const sessions = yield* SessionStore.SessionStore;
+        const token = "reusable-dev-auth-token-that-is-long-enough";
+        const devExchange = yield* serverAuth.createBrowserSession(token, requestMetadata);
+        const pairing = yield* serverAuth.issuePairingCredential({
+          scopes: ["orchestration:read"],
+        });
+        const scopedExchange = yield* serverAuth.createBrowserSession(
+          pairing.credential,
+          requestMetadata,
+        );
+        const request = {
+          cookies: {
+            [sessions.cookieName]: scopedExchange.sessionToken,
+            [devExchange.cookieName ?? "missing"]: devExchange.sessionToken,
+          },
+          headers: {},
+        } as unknown as Parameters<
+          EnvironmentAuth.EnvironmentAuth["Service"]["authenticateHttpRequest"]
+        >[0];
+
+        const authenticated = yield* serverAuth.authenticateHttpRequest(request);
+        expect(devExchange.cookieName).toMatch(/^t3_dev_session_/);
+        expect(devExchange.expireNormalCookie).toBe(true);
+        expect(devExchange.response).toMatchObject(authScopeResponse(AuthReusableDevScopes));
+        expect(authenticated.scopes).toEqual(["orchestration:read"]);
+      }).pipe(
+        Effect.provide(
+          layerEnvironmentAuth({
+            mode: "web",
+            devUrl: new URL("http://127.0.0.1:5173"),
+            devAuthToken: Redacted.make("reusable-dev-auth-token-that-is-long-enough"),
+          }),
+        ),
+      ),
+    );
+
+    it.effect("does not fall back to the dev cookie after a normal cookie is rejected", () =>
+      Effect.gen(function* () {
+        const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        const sessions = yield* SessionStore.SessionStore;
+        const token = "reusable-dev-auth-token-that-is-long-enough";
+        const devExchange = yield* serverAuth.createBrowserSession(token, requestMetadata);
+        const pairing = yield* serverAuth.issuePairingCredential({
+          scopes: ["orchestration:read"],
+        });
+        const scopedExchange = yield* serverAuth.createBrowserSession(
+          pairing.credential,
+          requestMetadata,
+        );
+        const scoped = yield* sessions.verify(scopedExchange.sessionToken);
+        yield* sessions.revoke(scoped.sessionId);
+        const request = {
+          cookies: {
+            [sessions.cookieName]: scopedExchange.sessionToken,
+            [devExchange.cookieName ?? "missing"]: devExchange.sessionToken,
+          },
+          headers: {},
+        } as unknown as Parameters<
+          EnvironmentAuth.EnvironmentAuth["Service"]["authenticateHttpRequest"]
+        >[0];
+
+        const error = yield* Effect.flip(serverAuth.authenticateHttpRequest(request));
+        expect(error._tag).toBe("ServerAuthInvalidCredentialError");
+      }).pipe(
+        Effect.provide(
+          layerEnvironmentAuth({
+            mode: "web",
+            devUrl: new URL("http://127.0.0.1:5173"),
+            devAuthToken: Redacted.make("reusable-dev-auth-token-that-is-long-enough"),
+          }),
+        ),
+      ),
+    );
+
+    it.effect("does not use the dev cookie when Authorization is invalid or empty", () =>
+      Effect.gen(function* () {
+        const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        const token = "reusable-dev-auth-token-that-is-long-enough";
+        const devExchange = yield* serverAuth.createBrowserSession(token, requestMetadata);
+        for (const authorization of [
+          "Bearer invalid",
+          "bearer invalid",
+          "bEaReR invalid",
+          "Basic invalid",
+          "",
+        ] as const) {
+          const request = {
+            cookies: { [devExchange.cookieName ?? "missing"]: devExchange.sessionToken },
+            headers: { authorization },
+          } as unknown as Parameters<
+            EnvironmentAuth.EnvironmentAuth["Service"]["authenticateHttpRequest"]
+          >[0];
+          const error = yield* Effect.flip(serverAuth.authenticateHttpRequest(request));
+          expect(EnvironmentAuth.isServerAuthCredentialError(error)).toBe(true);
+        }
+      }).pipe(
+        Effect.provide(
+          layerEnvironmentAuth({
+            mode: "web",
+            devUrl: new URL("http://127.0.0.1:5173"),
+            devAuthToken: Redacted.make("reusable-dev-auth-token-that-is-long-enough"),
+          }),
+        ),
+      ),
+    );
+
     it.effect("exchanges the reusable dev token for a local scoped OAuth session", () =>
       Effect.gen(function* () {
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
@@ -101,6 +215,25 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         expect(dpop.access_token).not.toBe(exchanged.access_token);
         expect(dpop.token_type).toBe("DPoP");
         expect(dpop.scope).toBe("orchestration:read");
+        expect(dpop.expires_in).toBe(60 * 60);
+        const dpopSession = yield* sessions.verify(dpop.access_token);
+
+        yield* TestClock.adjust("2 hours");
+        const renewedDpop = yield* serverAuth.renewAccessToken(
+          dpop.access_token,
+          "test-proof-key",
+          Effect.void,
+        );
+        expect(renewedDpop.token_type).toBe("DPoP");
+        expect(renewedDpop.scope).toBe("orchestration:read");
+        expect(renewedDpop.expires_in).toBe(60 * 60);
+        const renewedSession = yield* sessions.verify(renewedDpop.access_token);
+        expect(renewedSession.sessionId).toBe(dpopSession.sessionId);
+        expect(
+          (yield* Effect.flip(
+            serverAuth.renewAccessToken(renewedDpop.access_token, "other-proof-key", Effect.void),
+          ))._tag,
+        ).toBe("ServerAuthInvalidCredentialError");
 
         const secondBearer = yield* serverAuth.exchangeBootstrapCredentialForAccessToken(
           token,
@@ -116,16 +249,16 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         expect(firstSession.subject).toBe("reusable-dev-token-child");
         expect(secondSession.subject).toBe("reusable-dev-token-child");
         expect((yield* sessions.verify(token)).subject).toBe("reusable-dev-token");
-        const before = yield* serverAuth.listClientSessions(firstSession.sessionId);
-        const denied = yield* serverAuth
-          .exchangeBootstrapCredentialForAccessToken(token, ["review:write"], requestMetadata)
-          .pipe(Effect.flip);
-        expect(denied._tag).toBe("ServerAuthScopeNotGrantedError");
+        const reviewWrite = yield* serverAuth.exchangeBootstrapCredentialForAccessToken(
+          token,
+          ["review:write"],
+          requestMetadata,
+        );
+        expect(reviewWrite.scope).toBe("review:write");
         const empty = yield* serverAuth
           .exchangeBootstrapCredentialForAccessToken(token, [], requestMetadata)
           .pipe(Effect.flip);
         expect(empty._tag).toBe("ServerAuthScopeNotGrantedError");
-        expect(yield* serverAuth.listClientSessions(firstSession.sessionId)).toEqual(before);
       }).pipe(
         Effect.provide(
           layerEnvironmentAuth({
@@ -718,6 +851,24 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
         expect(verified.scopes).toEqual(AuthAdministrativeClientScopes);
         expect(verified.subject).toBe("administrative-bootstrap");
       }).pipe(Effect.provide(layerEnvironmentAuth())),
+    );
+
+    it.effect("uses the configured reusable token in startup URLs for built web servers", () =>
+      Effect.gen(function* () {
+        const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        const token = "reusable-built-web-auth-token-that-is-long-enough";
+
+        const pairingUrl = yield* serverAuth.issueStartupPairingUrl("http://127.0.0.1:3773");
+
+        expect(new URLSearchParams(new URL(pairingUrl).hash.slice(1)).get("token")).toBe(token);
+      }).pipe(
+        Effect.provide(
+          layerEnvironmentAuth({
+            mode: "web",
+            devAuthToken: Redacted.make("reusable-built-web-auth-token-that-is-long-enough"),
+          }),
+        ),
+      ),
     );
 
     it.effect(
