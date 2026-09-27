@@ -53,7 +53,11 @@ import * as EnvironmentAuthPolicy from "./EnvironmentAuthPolicy.ts";
 import * as PairingGrantStore from "./PairingGrantStore.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import * as SessionStore from "./SessionStore.ts";
-import { REUSABLE_DEV_SESSION_EXPIRES_AT, resolveReusableDevAuth } from "./ReusableDevAuth.ts";
+import {
+  REUSABLE_DEV_CHILD_SUBJECT,
+  REUSABLE_DEV_SESSION_EXPIRES_AT,
+  resolveReusableDevAuth,
+} from "./ReusableDevAuth.ts";
 import { verifyRequestDpopProof } from "./dpop.ts";
 import { DESKTOP_RENDERER_ORIGINS } from "../httpCors.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -1053,15 +1057,14 @@ export const make = Effect.gen(function* () {
     if (devAuth?.matches(credential)) {
       return yield* sessions.verify(credential).pipe(
         mapSessionVerificationErrors,
-        Effect.zipWith(
-          DateTime.now,
-          (session, now) =>
+        Effect.map(
+          (session) =>
             ({
               response: {
                 authenticated: true,
                 ...authScopeResponse(session.scopes),
                 sessionMethod: session.method,
-                expiresAt: DateTime.toUtc(DateTime.add(now, { days: 30 })),
+                expiresAt: DateTime.toUtc(session.expiresAt ?? REUSABLE_DEV_SESSION_EXPIRES_AT),
               } satisfies AuthBrowserSessionResult,
               sessionToken: credential,
               cookieName: devAuth.cookieName,
@@ -1164,7 +1167,7 @@ export const make = Effect.gen(function* () {
           ({
             method: "reusable-dev-token",
             scopes: session.scopes,
-            subject: "reusable-dev-token-child",
+            subject: REUSABLE_DEV_CHILD_SUBJECT,
           }) satisfies ResolvedBootstrapGrant,
       ),
     );
@@ -1233,14 +1236,20 @@ export const make = Effect.gen(function* () {
               if (grantedScopes.length === 0) {
                 return yield* new ServerAuthScopeNotGrantedError({});
               }
-              // Only plain pairing links renew. T3 Connect, CLI, desktop and peer sessions keep
-              // their own lifetimes, so unlinking Connect or rotating a credential still cuts off.
-              // During an outage, ConnectRenewal issues a new T3 Connect session instead.
+              // Only plain pairing links and the reusable dev token renew. T3 Connect, CLI, desktop
+              // and peer sessions keep their own lifetimes, so unlinking Connect or rotating a
+              // credential still cuts off. During an outage, ConnectRenewal issues a new T3 Connect
+              // session instead.
               const renewable =
                 input?.proofKeyThumbprint !== undefined &&
-                grant.method === "one-time-token" &&
-                grant.subject === PAIRING_LINK_SUBJECT;
-              if (renewable && input?.consumeProof !== undefined) {
+                (grant.method === "reusable-dev-token" ||
+                  (grant.method === "one-time-token" && grant.subject === PAIRING_LINK_SUBJECT));
+              // The dev token is reusable, so recording its exchange proof buys nothing.
+              if (
+                renewable &&
+                grant.method !== "reusable-dev-token" &&
+                input?.consumeProof !== undefined
+              ) {
                 yield* input.consumeProof;
               }
               const issue = sessions

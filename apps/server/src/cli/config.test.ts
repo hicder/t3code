@@ -263,16 +263,16 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         { ...flags, mode: Option.some("desktop" as const) },
         Option.none(),
       ).pipe(Effect.provide(Layer.mergeAll(layerConfig, NetService.layer)));
-      const staticWeb = yield* resolveServerConfig(
+      const staticWebError = yield* resolveServerConfig(
         { ...flags, devUrl: Option.none() },
         Option.none(),
-      ).pipe(Effect.provide(Layer.mergeAll(layerConfig, NetService.layer)));
+      ).pipe(Effect.provide(Layer.mergeAll(layerConfig, NetService.layer)), Effect.flip);
 
       expect(String(error)).not.toContain(secret);
       const serialized = yield* encodeUnknownJson(error);
       expect(serialized).not.toContain(secret);
+      expect(String(staticWebError)).not.toContain(secret);
       expect(desktop.devAuthToken).toBeUndefined();
-      expect(staticWeb.devAuthToken).toBeUndefined();
     }),
   );
 

@@ -32,6 +32,7 @@ import type {
 import * as PayloadSigner from "./PayloadSigner.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import {
+  REUSABLE_DEV_CHILD_SUBJECT,
   REUSABLE_DEV_SESSION_EXPIRES_AT,
   REUSABLE_DEV_SESSION_PREFIX,
   resolveReusableDevAuth,
@@ -754,12 +755,19 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError((cause) => new SessionCredentialIssueError({ cause }))),
       );
       const issuedAt = yield* DateTime.now;
-      const expiresAt = DateTime.add(issuedAt, {
-        milliseconds: Duration.toMillis(input?.ttl ?? DEFAULT_SESSION_TTL),
-      });
-      const sessionExpiresAt = input?.renewalWindow
-        ? DateTime.add(issuedAt, { milliseconds: Duration.toMillis(input.renewalWindow) })
-        : expiresAt;
+      const isDevChild = input?.subject === REUSABLE_DEV_CHILD_SUBJECT;
+      const expiresAt = isDevChild
+        ? input?.ttl === undefined
+          ? REUSABLE_DEV_SESSION_EXPIRES_AT
+          : DateTime.add(issuedAt, { milliseconds: Duration.toMillis(input.ttl) })
+        : DateTime.add(issuedAt, {
+            milliseconds: Duration.toMillis(input?.ttl ?? DEFAULT_SESSION_TTL),
+          });
+      const sessionExpiresAt = isDevChild
+        ? REUSABLE_DEV_SESSION_EXPIRES_AT
+        : input?.renewalWindow
+          ? DateTime.add(issuedAt, { milliseconds: Duration.toMillis(input.renewalWindow) })
+          : expiresAt;
       const claims: SessionClaims = {
         v: 1,
         kind: "session",
@@ -1087,10 +1095,14 @@ const make = Effect.gen(function* () {
       }
       yield* input.consumeProof;
       const expiresAt = DateTime.add(now, { milliseconds: Duration.toMillis(input.ttl) });
+      const sessionExpiresAt =
+        claims.sub === REUSABLE_DEV_CHILD_SUBJECT
+          ? REUSABLE_DEV_SESSION_EXPIRES_AT
+          : DateTime.add(now, { milliseconds: Duration.toMillis(input.renewalWindow) });
       const extended = yield* authSessions
         .extend({
           sessionId: claims.sid,
-          expiresAt: DateTime.add(now, { milliseconds: Duration.toMillis(input.renewalWindow) }),
+          expiresAt: sessionExpiresAt,
           now,
         })
         .pipe(
